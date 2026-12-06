@@ -209,6 +209,7 @@ function createEdgeDockController(deps) {
   let placementOverride = null;
   let fullScreen = false;
   let fullScreenCheckedAt = -Infinity;
+  let cachedDisplay = null, lastCursor = null, lastCursorMoveAt = -Infinity;
   let ipcRegistered = false;
   let displayListenersAttached = false;
   const shapes = { peek: null, rail: null, bubble: null };
@@ -280,12 +281,12 @@ function createEdgeDockController(deps) {
 
   function display() {
     try {
-      const displayId = normalizeEdgeDockDisplayId(placement().displayId);
-      if (displayId) {
-        const match = screen.getAllDisplays?.().find((entry) => String(entry.id) === displayId);
-        if (match) return match;
-      }
-      return screen.getPrimaryDisplay();
+      const displayId = normalizeEdgeDockDisplayId(placement().displayId) || '';
+      if (cachedDisplay?.key === displayId) return cachedDisplay.value;
+      const resolved = (displayId && screen.getAllDisplays?.().find((entry) => String(entry.id) === displayId))
+        || screen.getPrimaryDisplay();
+      cachedDisplay = resolved ? { key: displayId, value: resolved } : null;
+      return resolved;
     } catch (_) { return null; }
   }
 
@@ -1362,13 +1363,20 @@ function createEdgeDockController(deps) {
     }
   }
 
+  const pollActive = (s) => (!s.always && s.revealed) || bubbleVisible || pointerOnRail || refreshHovered
+    || railMotion || railUnfurl || railUnfurlPending || refreshVisible || refreshKeepsButtonVisible()
+    || s.dwellSince !== null || s.candidateSince !== null || s.cell !== null;
+
   function schedulePoll() {
     if (!running) return;
     clearTimeout(pollTimer);
-    const snapshot = intent.snapshot();
+    const s = intent.snapshot();
     // The approach zone is on the way to the handle, and only the poll lets the
     // handle take the pointer, so it runs at the active rate from there on.
-    const delay = edgeDockPollDelay({ drag, revealed: snapshot.revealed, near: peekNear });
+    const delay = edgeDockPollDelay({
+      drag, revealed: pollActive(s), near: peekNear,
+      idleMs: Number.isFinite(lastCursorMoveAt) ? Date.now() - lastCursorMoveAt : 0
+    });
     pollTimer = setTimeout(poll, delay);
   }
 
@@ -1376,7 +1384,11 @@ function createEdgeDockController(deps) {
     pollTimer = null;
     if (!running) return;
     try {
-      const point = screen.getCursorScreenPoint();
+      const now = Date.now(), point = screen.getCursorScreenPoint();
+      if (!lastCursor || lastCursor.x !== point.x || lastCursor.y !== point.y) {
+        lastCursor = { x: point.x, y: point.y };
+        lastCursorMoveAt = now;
+      }
       const current = layout();
       syncRailPointer();
       syncBubblePointer();
@@ -1384,7 +1396,7 @@ function createEdgeDockController(deps) {
         spendTooltip.close();
         tickDrag(point, current);
       } else if (current) {
-        if (refreshFullScreen(Date.now())) {
+        if (refreshFullScreen(now)) {
           syncAlwaysVisible();
           showPeek();
           render('rail');
@@ -1544,11 +1556,17 @@ function createEdgeDockController(deps) {
     // click on the peek handle reveals the rail; a click on a cell opens its
     // card at once; a click on the live-rate readout switches tok/s and TPM,
     // the same toggle the widget's own rate readout offers.
+    const wakeBackedOff = () => {
+      const backedOff = Number.isFinite(lastCursorMoveAt) && Date.now() - lastCursorMoveAt >= 2000;
+      lastCursorMoveAt = Date.now();
+      if (backedOff) schedulePoll();
+    };
     ipcMain.on('edgeDock:click', (event, payload) => {
       const surface = surfaceFor(event.sender);
       if (surface === 'peek') {
         if (peekMode !== 'handle') return;
         applyEffects(intent.reveal(), { hapticReveal: !alwaysVisible() });
+        wakeBackedOff();
         return;
       }
       if (surface !== 'rail') return;
@@ -1563,15 +1581,23 @@ function createEdgeDockController(deps) {
       if (bubbleCell !== index) {
         intent.focusCell(index);
         showBubble(index);
+        wakeBackedOff();
       }
     });
     ipcMain.on('edgeDock:pointer', (event) => {
       const surface = surfaceFor(event.sender);
-      if (surface === 'rail') { syncRailPointer(); return; }
+      if (surface) lastCursorMoveAt = Date.now();
+      if (surface === 'rail') {
+        syncRailPointer();
+        if (running && railVisible && !drag && !pointerOnRail) poll();
+        return;
+      }
       if (surface === 'bubble') { syncBubblePointer(); return; }
       if (surface !== 'peek' || peekMode !== 'handle' || drag) return;
+      const wasNear = peekNear;
       const current = layout();
       if (current) trackHandlePointer(screen.getCursorScreenPoint(), current);
+      if (!wasNear && peekNear) schedulePoll();
     });
     ipcMain.removeHandler('edgeDock:refreshLimits');
     ipcMain.on('edgeDock:railPainted', (event, payload) => {
@@ -1754,6 +1780,7 @@ function createEdgeDockController(deps) {
   }
 
   function onDisplayChange() {
+    cachedDisplay = null;
     if (!running) return;
     cancelRailMotion();
     repark();
@@ -1814,6 +1841,7 @@ function createEdgeDockController(deps) {
   }
 
   function onWake() {
+    cachedDisplay = null;
     clearTimeout(wakeTopmostTimer);
     restoreWindowsTopmost();
     // The shell can finish restoring windows after the power event. One bounded
@@ -1845,6 +1873,9 @@ function createEdgeDockController(deps) {
     intent.retract();
     fullScreen = false;
     fullScreenCheckedAt = -Infinity;
+    cachedDisplay = null;
+    lastCursor = null;
+    lastCursorMoveAt = -Infinity;
     destroyWindows();
   }
 
@@ -1865,6 +1896,7 @@ function createEdgeDockController(deps) {
     },
     // Settings changed: start, stop, rebuild for a material change, or move.
     sync() {
+      cachedDisplay = null;
       previewScale = null;
       previewBubbleScale = null;
       if (!canUseEdgeDock(settings(), platform)) {

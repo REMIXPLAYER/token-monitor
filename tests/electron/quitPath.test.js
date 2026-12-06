@@ -73,6 +73,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
     syncStatsPublication: { cancel() {} }, macWidgetSnapshotController: null, macWidgetDemand: null,
     stopEmbeddedHub() {}, stopDiscordRpc() {}, sessionUsageArchiveStore: { close() {} }, tray: null,
     limitsHistoryController: null, limitsHistoryStore: { closeSync() { events.push('quota-close'); } },
+    fullScreenProbe: null,
     releaseStationarySpace() { events.push('space-release'); },
     app: { exit() { events.push('exit'); } } };
   vm.runInNewContext(main.slice(main.indexOf('function stopAll()'), main.indexOf('\nlet quitRequested')) + '\n'

@@ -164,3 +164,61 @@ test('macOS reader reads each display\'s current Space type and releases what it
   assert.equal(probe({ id: 2, bounds: external }), false);
   assert.equal(released.filter((ref) => ref === spaces).length, 2, 'every copied Space list is released');
 });
+
+test('macOS full-screen probe caches Space list until workspace, display, power, or TTL invalidation', () => {
+  const { EventEmitter } = require('node:events');
+  let now = 1000, copyCalls = 0, spaceType = 0, unsubscribed = null, seenInEarlierListener = null;
+  const screen = new EventEmitter(), powerMonitor = new EventEmitter(), workspaceCallbacks = new Map();
+  const systemPreferences = {
+    subscribeWorkspaceNotification(name, cb) { workspaceCallbacks.set(name, cb); return 42; },
+    unsubscribeWorkspaceNotification(id) { unsubscribed = id; workspaceCallbacks.clear(); }
+  };
+  const exported = {
+    SLSMainConnectionID: () => 1,
+    SLSCopyManagedDisplaySpaces: () => { copyCalls += 1; return [{ 'Display Identifier': 'Main', 'Current Space': { type: { value: spaceType } } }]; },
+    CGMainDisplayID: () => 1, CGDisplayCreateUUIDFromDisplayID: () => 'uuid:MAIN',
+    CFUUIDCreateString: (_a, u) => u.slice(5), CFStringCreateWithCString: (_a, v) => v,
+    CFStringGetCString: (v, buf) => { buf.write(`${v}\0`); return true; },
+    CFArrayGetCount: (list) => list.length, CFArrayGetValueAtIndex: (list, i) => list[i],
+    CFDictionaryGetValue: (d, k) => d[k] ?? null, CFNumberGetValue: (n, _t, out) => { out[0] = n.value; return true; },
+    CFRelease: () => {}
+  };
+  const fakeKoffi = { load: () => ({ func: (sig, ...r) => exported[r.length ? sig : sig.match(/(\w+)\(/)[1]] }) };
+  const probe = createFullScreenProbe({ platform: 'darwin', koffi: fakeKoffi, screen, systemPreferences, powerMonitor, now: () => now });
+  screen.on('display-metrics-changed', () => { seenInEarlierListener = probe({ id: 1 }); });
+
+  assert.equal(probe({ id: 1 }), false);
+  assert.equal(probe({ id: 1 }), false);
+  assert.equal(copyCalls, 1);
+
+  spaceType = 4;
+  workspaceCallbacks.get('NSWorkspaceActiveSpaceDidChangeNotification')();
+  assert.equal(probe({ id: 1 }), true);
+  assert.equal(copyCalls, 2);
+
+  spaceType = 0;
+  screen.emit('display-metrics-changed');
+  assert.equal(seenInEarlierListener, false, 'prepended invalidation runs before controller listeners');
+  assert.equal(copyCalls, 3);
+
+  powerMonitor.emit('unlock-screen');
+  assert.equal(probe({ id: 1 }), false);
+  assert.equal(copyCalls, 4);
+
+  now += 10_000;
+  assert.equal(probe({ id: 1 }), false);
+  assert.equal(copyCalls, 5);
+
+  probe.dispose();
+  assert.equal(unsubscribed, 42);
+  assert.equal(screen.listenerCount('display-metrics-changed'), 1);
+  assert.equal(powerMonitor.listenerCount('unlock-screen'), 0);
+
+  const fallback = createFullScreenProbe({
+    platform: 'darwin', koffi: fakeKoffi, screen: new EventEmitter(), powerMonitor: new EventEmitter(),
+    systemPreferences: { subscribeWorkspaceNotification() { throw new Error('denied'); } }, now: () => now
+  });
+  assert.equal(fallback({ id: 1 }), false);
+  assert.equal(fallback({ id: 1 }), false);
+  assert.equal(copyCalls, 7, 'failed subscription falls back to uncached reads');
+});

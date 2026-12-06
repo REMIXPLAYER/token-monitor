@@ -866,7 +866,10 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   function schedulePoll() {
     if (!running || locked || !alive(windows.notch)) return;
     clearTimeout(pollTimer);
-    const delay = nearTop || motion ? NEAR_TOP_POLL_MS : edgeDockPollDelay({ revealed: expanded, near: enterAt !== null });
+    const delay = nearTop || motion ? NEAR_TOP_POLL_MS : edgeDockPollDelay({
+      revealed: expanded, near: enterAt !== null || peeked,
+      idleMs: Number.isFinite(lastCursorMoveAt) ? Date.now() - lastCursorMoveAt : 0
+    });
     // Manual geometry refreshes do not enqueue another cursor timer.
     pollTimer = setTimeout(() => {
       pollTimer = null;
@@ -1046,7 +1049,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     'topNotch:dismiss': (event) => { if (ownedSender(event.sender)) setExpanded(false); },
     // Forwarded moves arrive before the next cursor poll; the page sends no
     // position, the cursor is read here.
-    'topNotch:pointer': (event) => { if (ownedSender(event.sender) === 'notch' && running && !locked) { poll(); schedulePoll(); } },
+    'topNotch:pointer': (event) => { if (ownedSender(event.sender) === 'notch' && running && !locked) { lastCursorMoveAt = Date.now(); poll(); schedulePoll(); } },
     'topNotch:press': (event) => { if (ownedSender(event.sender) === 'notch') pressed(); },
     'topNotch:wheel': (event, payload) => { if (ownedSender(event.sender) === 'notch') wheeled(payload); }
   };

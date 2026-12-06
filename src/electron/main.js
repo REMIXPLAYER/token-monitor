@@ -5785,6 +5785,12 @@ function toggleDockRateMode() {
 
 let notchBlurMasks = null;
 
+let fullScreenProbe = null;
+const sharedFullScreenProbe = () => (fullScreenProbe ||= createFullScreenProbe({
+  platform: process.platform, screen, systemPreferences, powerMonitor,
+  logger: (message) => console.log(message)
+}));
+
 function ensureNotchController() {
   if (notchController) return notchController;
   notchController = createNotchController({
@@ -5833,7 +5839,7 @@ function ensureNotchController() {
     // An absent key is the system default, natural scrolling on.
     naturalScrolling: () => systemPreferences.getUserDefault?.('com.apple.swipescrolldirection', 'string') !== '0',
     performHaptic: (pattern, performanceTime) => performMacHaptic({ pattern, performanceTime }),
-    isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
+    isFullScreen: sharedFullScreenProbe(),
     onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
     logger: (message) => console.log(message)
   });
@@ -6459,7 +6465,7 @@ function ensureEdgeDockController() {
       : installWindowsNonActivatingInput(win, { logger: (message) => console.log(message) }),
     keepStationaryAcrossSpaces: (win) => keepStationaryAcrossSpaces(win),
     performHaptic: (pattern, performanceTime) => performMacHaptic({ pattern, performanceTime }),
-    isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
+    isFullScreen: sharedFullScreenProbe(),
     // The dock card's Switch button runs the same swap the Limits view does,
     // then repaints from the refreshed records.
     onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
@@ -7114,6 +7120,8 @@ function stopAll() {
   }
   limitsHistoryController?.dispose();
   limitsHistoryStore?.closeSync();
+  fullScreenProbe?.dispose?.();
+  fullScreenProbe = null;
   // app.exit() skips before-quit, so the immediate quit releases it here too.
   releaseStationarySpace();
   if (tray && !tray.isDestroyed()) tray.destroy();

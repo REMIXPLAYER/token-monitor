@@ -891,6 +891,10 @@ if (surface === 'peek' || surface === 'rail' || surface === 'bubble') {
   };
   document.addEventListener('mousemove', reportPointer);
   document.documentElement.addEventListener('mouseleave', reportPointer);
+  // Windows rail uses a single entry ping to wake a backed-off poll without mousemove IPC spam.
+  if (surface === 'rail') document.documentElement.addEventListener('mouseenter', () => {
+    if (state.payload?.platform !== 'darwin') bridge.pointer();
+  });
 }
 
 // The notch window passes the pointer through, with its moves forwarded, until

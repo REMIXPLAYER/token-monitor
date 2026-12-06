@@ -101,7 +101,7 @@ function wiredNotchOptions(overrides = {}) {
   const ensure = vm.runInNewContext(`${source}; ensureNotchController`, {
     notchController: null, settings: {}, BrowserWindow: {}, ipcMain: {}, screen: {},
     path, __dirname: path.join(__dirname, '../../src/electron'), process: { platform: 'darwin' },
-    toggleDockRateMode() {}, createFullScreenProbe: () => () => false,
+    toggleDockRateMode() {}, sharedFullScreenProbe: () => () => false,
     createNotchController: value => { options = value; return {}; }, ...overrides
   });
   ensure();
@@ -3606,8 +3606,14 @@ test('Notch hides Liquid Glass when locked, freezes resting body, and backs off 
   assert.equal(buttonChecks, 0);
   assert.equal(lastDelay, 90);
 
+  // Stationary resting pointer backs off 90ms -> 250ms (2s) -> 500ms (10s) and wakes on pointer.
+  t.mock.timers.tick(2000);
+  assert.equal(lastDelay, 250);
+  t.mock.timers.tick(8500);
+  assert.equal(lastDelay, 500);
+
   f.screen.point = { x: 735, y: 10 };
-  t.mock.timers.tick(90);
+  f.ipcMain.emit('topNotch:pointer', { sender: win.webContents });
   assert.equal(buttonChecks, 1);
   assert.equal(lastDelay, 16);
 

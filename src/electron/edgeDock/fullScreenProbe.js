@@ -258,18 +258,53 @@ function windowsDisplayIsFullScreen(windows, displayBounds, ownPid, toDip = (rec
   return false;
 }
 
+const MAC_SPACE_CACHE_TTL_MS = 10_000;
+const SCREEN_CACHE_EVENTS = ['display-added', 'display-removed', 'display-metrics-changed'];
+const POWER_CACHE_EVENTS = ['resume', 'unlock-screen'];
+
 function createFullScreenProbe(options = {}) {
   const platform = options.platform || process.platform;
   const ownPid = options.pid ?? process.pid;
   const logger = options.logger || (() => {});
-  let reader = null;
+  const now = options.now || Date.now;
+  const cacheTtlMs = options.cacheTtlMs ?? MAC_SPACE_CACHE_TTL_MS;
+  let reader = null, cached = false, cachedSpaces = null, cachedAt = -Infinity, spaceSubId = null;
+
+  const invalidate = () => { cachedSpaces = null; cachedAt = -Infinity; };
+  const bind = (emitter, events, on) => {
+    const m = on ? (typeof emitter?.prependListener === 'function' ? 'prependListener' : 'on') : 'removeListener';
+    for (const e of events) emitter?.[m]?.(e, invalidate);
+  };
+  const detachCache = () => {
+    cached = false;
+    invalidate();
+    if (spaceSubId != null) {
+      try { options.systemPreferences?.unsubscribeWorkspaceNotification?.(spaceSubId); } catch { /* ignore */ }
+      spaceSubId = null;
+    }
+    bind(options.screen, SCREEN_CACHE_EVENTS, false);
+    bind(options.powerMonitor, POWER_CACHE_EVENTS, false);
+  };
 
   function load() {
     if (reader !== null) return reader;
     try {
       const koffi = options.koffi || require('koffi');
-      if (platform === 'darwin') reader = createMacSpaceReader(koffi);
-      else if (platform === 'win32') reader = createWindowsZOrderReader(koffi);
+      if (platform === 'darwin') {
+        reader = createMacSpaceReader(koffi);
+        const sub = options.systemPreferences?.subscribeWorkspaceNotification;
+        if (typeof sub === 'function') {
+          try {
+            spaceSubId = sub.call(options.systemPreferences, 'NSWorkspaceActiveSpaceDidChangeNotification', invalidate);
+            bind(options.screen, SCREEN_CACHE_EVENTS, true);
+            bind(options.powerMonitor, POWER_CACHE_EVENTS, true);
+            cached = true;
+          } catch (error) {
+            detachCache();
+            logger(`[edge-dock] workspace space notifications unavailable: ${error.message}`);
+          }
+        }
+      } else if (platform === 'win32') reader = createWindowsZOrderReader(koffi);
       else reader = false;
     } catch (error) {
       logger(`[edge-dock] full-screen detection unavailable: ${error.message}`);
@@ -279,19 +314,29 @@ function createFullScreenProbe(options = {}) {
   }
 
   // `display` is the Electron display the dock sits on.
-  return function isFullScreen(display) {
-    if (!display) return false;
-    const read = load();
+  function isFullScreen(display) {
+    const read = display && load();
     if (!read) return false;
     try {
-      if (platform === 'darwin') return macCurrentSpaceIsFullScreen(read.currentSpaces(), read.displayUuid(display.id));
+      if (platform === 'darwin') {
+        const ts = now();
+        let spaces = cachedSpaces;
+        if (!spaces || ts - cachedAt >= cacheTtlMs) {
+          spaces = read.currentSpaces();
+          if (cached) { cachedSpaces = spaces; cachedAt = ts; }
+        }
+        return macCurrentSpaceIsFullScreen(spaces, read.displayUuid(display.id));
+      }
       const toDip = (rect) => options.screen?.screenToDipRect?.(null, rect) || rect;
       return windowsDisplayIsFullScreen(read(), display.bounds, ownPid, toDip);
     } catch (error) {
       logger(`[edge-dock] full-screen detection failed: ${error.message}`);
       return false;
     }
-  };
+  }
+
+  isFullScreen.dispose = detachCache;
+  return isFullScreen;
 }
 
 module.exports = {

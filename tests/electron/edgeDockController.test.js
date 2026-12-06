@@ -3563,3 +3563,55 @@ test('always-visible refresh peek hides Liquid Glass after fade-out and restores
   assert.equal(glassVisibleAtFirstOpacity, true);
   assert.equal(peek.opacity, 1);
 });
+
+test('Edge Dock caches display lookups, backs off stationary polls, and wakes on pointer/click across macOS and Windows', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const origSetTimeout = global.setTimeout;
+  let lastDelay = null;
+  global.setTimeout = (fn, ms, ...rest) => { lastDelay = ms; return origSetTimeout(fn, ms, ...rest); };
+  t.after(() => { global.setTimeout = origSetTimeout; });
+
+  for (const platform of ['darwin', 'win32']) {
+    const fixture = createFixture({ platform, settings: { edgeDockMode: 'always' } });
+    t.after(() => fixture.controller.stop());
+    const rail = fixture.windowFor('rail');
+    let displayReads = 0;
+    const origPrimary = fixture.screen.getPrimaryDisplay.bind(fixture.screen);
+    const origAll = fixture.screen.getAllDisplays.bind(fixture.screen);
+    fixture.screen.getPrimaryDisplay = () => { displayReads += 1; return origPrimary(); };
+    fixture.screen.getAllDisplays = () => { displayReads += 1; return origAll(); };
+
+    fixture.screen.point = { x: 100, y: 100 };
+    t.mock.timers.tick(200);
+    assert.equal(displayReads, 0, `${platform}: polls reuse cached display`);
+    assert.equal(lastDelay, 90);
+    t.mock.timers.tick(2200);
+    assert.equal(lastDelay, 250);
+    t.mock.timers.tick(8500);
+    assert.equal(lastDelay, 500);
+
+    fixture.screen.point = { x: rail.bounds.x + 10, y: rail.bounds.y + 20 };
+    fixture.ipcMain.emit('edgeDock:pointer', { sender: rail.webContents });
+    assert.equal(lastDelay, 40, `${platform}: rail pointer wakes immediately to 40ms`);
+
+    if (platform === 'win32') {
+      fixture.powerMonitor.emit('resume');
+      t.mock.timers.tick(40);
+    } else {
+      fixture.screen.emit('display-metrics-changed');
+    }
+    assert.ok(displayReads >= 1, `${platform}: display/power event invalidates cached display`);
+    fixture.controller.stop();
+
+    const fAuto = createFixture({ platform, settings: { edgeDockMode: 'autoHide' } });
+    t.after(() => fAuto.controller.stop());
+    fAuto.screen.point = { x: 100, y: 100 };
+    t.mock.timers.tick(90);
+    t.mock.timers.tick(2100);
+    t.mock.timers.tick(10_000);
+    assert.equal(lastDelay, 500);
+    fAuto.ipcMain.emit('edgeDock:click', { sender: fAuto.windowFor('peek').webContents });
+    assert.equal(lastDelay, 40, `${platform}: peek click reschedules backed-off timer to 40ms`);
+    fAuto.controller.stop();
+  }
+});

@@ -76,8 +76,10 @@ const EDGE_DOCK_TIMING = Object.freeze({
   bubbleDelayMs: 70
 });
 
-function edgeDockPollDelay({ drag, revealed, near }) {
-  return drag ? 16 : (revealed || near ? 40 : 90);
+function edgeDockPollDelay({ drag, revealed, near, idleMs = 0 }) {
+  if (drag) return 16;
+  if (revealed || near) return 40;
+  return idleMs >= 10000 ? 500 : idleMs >= 2000 ? 250 : 90;
 }
 
 // `alwaysExceptFullScreen` behaves as `always` on the desktop and as

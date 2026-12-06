@@ -3564,6 +3564,8 @@ test('macOS rail forwards pointer reports using the existing bridge without affe
     handlers.get('mousemove')?.();
     handlers.get('mouseleave')?.();
     assert.equal(reports.length, platform === 'darwin' ? 2 : 0);
+    handlers.get('mouseenter')?.();
+    assert.equal(reports.length, platform === 'darwin' ? 2 : 1);
   }
 });
 

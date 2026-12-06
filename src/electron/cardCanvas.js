@@ -21,15 +21,17 @@ function createCardPointerRouting({ platform, screen, getWindow, getFrame, isVis
   function sync() {
     const win = getWindow();
     if (platform !== 'darwin' || !win || win.isDestroyed()) return;
-    const frame = getFrame(), point = screen.getCursorScreenPoint();
-    const inside = frame && point.x >= frame.x && point.x < frame.x + frame.width
-      && point.y >= frame.y && point.y < frame.y + frame.height;
-    const capture = isVisible() && (inside || mode === 'capture' && primaryButtonDown() === true);
-    const next = capture ? 'capture' : isVisible() ? 'forward' : 'ignore';
+    let next = 'ignore';
+    if (isVisible()) {
+      const frame = getFrame(), point = screen.getCursorScreenPoint();
+      const inside = frame && point.x >= frame.x && point.x < frame.x + frame.width
+        && point.y >= frame.y && point.y < frame.y + frame.height;
+      next = inside || mode === 'capture' && primaryButtonDown() === true ? 'capture' : 'forward';
+    }
     if (next === mode) return;
     mode = next;
     if (mode === 'forward') win.setIgnoreMouseEvents(true, { forward: true });
-    else win.setIgnoreMouseEvents(!capture);
+    else win.setIgnoreMouseEvents(mode !== 'capture');
   }
   return { sync, reset() { mode = null; } };
 }
